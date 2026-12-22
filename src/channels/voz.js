@@ -33,8 +33,7 @@ export const VOZ_POLLY = {
   pt: { lang: 'pt-BR', voz: 'Polly.Camila-Neural' },
 };
 const vozTwilio = () => VOZ_POLLY[idiomaActivo()] || VOZ_POLLY.es;
-import { cuentaPorNumeroVoz } from '../store/configCuentas.js';
-import { listarCuentaIds } from '../store/cuentas.js';
+import { duenioDelNumero } from './duenio-numero.js';
 import { limitar } from '../store/limites.js';
 import { firmaTwilioValida, permitirSinSecreto } from './firmas.js';
 
@@ -74,7 +73,7 @@ async function conCuentaDeLaLlamada(req, res, fn) {
 
   let duenio = null;
   try {
-    duenio = await cuentaPorNumeroVoz(req.body?.To, await listarCuentaIds());
+    duenio = await duenioDelNumero(req.body?.To);
   } catch { /* sin cuentas o Redis caído: atiende la config global */ }
 
   const token = duenio?.overrides?.twilioAuthToken || cfg('twilioAuthToken');
@@ -192,7 +191,7 @@ router.post('/webhook/voz/conectar', limiteVoz(), async (req, res) => {
   // número y no el global: en una instalación SaaS pura no hay token global, y
   // mirando solo ese esta ruta quedaba sin verificar. Es justo la que arma un
   // <Dial> a un número que viene del query string.
-  const duenio = await cuentaPorNumeroVoz(req.body?.To, await listarCuentaIds()).catch(() => null);
+  const duenio = await duenioDelNumero(req.body?.To).catch(() => null);
   const token = duenio?.overrides?.twilioAuthToken || cfg('twilioAuthToken');
   if (token) {
     if (!firmaTwilioValida(req, token)) return res.sendStatus(403);

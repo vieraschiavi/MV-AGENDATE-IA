@@ -1,7 +1,7 @@
 // © 2026 Martín Viera. Todos los derechos reservados.
 
 import React, { useEffect, useState, useCallback } from 'react';
-import { fetchAdmin, getJSON, dinero } from '../api.js';
+import { fetchAdmin, getJSON, dinero, abrirConCredencial, abrirFicha } from '../api.js';
 import { t, idioma } from '../i18n.js';
 
 const ESTADOS = ['pendiente', 'confirmada', 'en_curso', 'completada', 'cancelada'];
@@ -83,7 +83,7 @@ export default function Agenda() {
   const oficioSel = oficios.find((o) => o.clave === form.oficio);
   const multi = profesionales.length > 1;
   const nombreProf = (id) => profesionales.find((p) => p.id === id)?.nombre || '—';
-  const ficha = (id) => window.open(`/api/citas/${id}/ficha?idi=${idioma()}`, '_blank');
+  const ficha = (id) => abrirFicha(id, idioma());
 
   return (
     <>
@@ -112,8 +112,8 @@ export default function Agenda() {
             </select>
           )}
           <button className="btn cel" onClick={() => setModal(true)}>{t('+ Nueva cita')}</button>
-          <a className="btn sec" href="/api/agenda.csv">⬇ CSV</a>
-          <a className="btn sec" href="/api/agenda.xls">⬇ Excel</a>
+          <a className="btn sec" href="/api/agenda.csv" onClick={(e) => abrirConCredencial(e, '/api/agenda.csv')}>⬇ CSV</a>
+          <a className="btn sec" href="/api/agenda.xls" onClick={(e) => abrirConCredencial(e, '/api/agenda.xls')}>⬇ Excel</a>
         </div>
 
         {vista === 'tabla' ? (

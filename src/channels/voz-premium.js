@@ -14,14 +14,15 @@
 //   2) ElevenLabs (voz clonada) si hay ELEVENLABS_API_KEY + ELEVENLABS_VOICE_ID.
 // Sin Deepgram, /webhook/voz-premium redirige a la vía rápida (/webhook/voz).
 import { Router } from 'express';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { conversar } from '../ai/agente.js';
 import { piperDisponible, vozDelIdioma, sintetizarUlaw as piperUlaw } from './tts-piper.js';
 import { get as cfg } from '../store/config.js';
 import { idiomaActivo } from '../ai/cotizador.js';
 import { runConCuenta } from '../store/contextoCuenta.js';
-import { cuentaPorNumeroVoz, obtenerOverrides } from '../store/configCuentas.js';
-import { listarCuentaIds } from '../store/cuentas.js';
+import { obtenerOverrides } from '../store/configCuentas.js';
+import { duenioDelNumero } from './duenio-numero.js';
 import { limitar } from '../store/limites.js';
 import { firmaTwilioValida, permitirSinSecreto } from './firmas.js';
 
@@ -33,6 +34,27 @@ const DG = () => cfg('deepgramApiKey');
 const EL = () => cfg('elevenlabsApiKey');
 const VOZ_ID = () => cfg('elevenlabsVoiceId');
 const AGENCIA = () => cfg('nombreProfesional') || cfg('agenciaNombre') || 'tu profesional de confianza';
+
+// Pase del WebSocket. Twilio no firma la conexión al stream, así que sin esto
+// cualquiera abría /voz-stream, decía ser la cuenta que quisiera y hablaba con
+// su agente gastando su Deepgram y su IA. El pase lo emite el webhook —que sí
+// viene firmado— como <Parameter>, atado a la llamada y a la cuenta. El secreto
+// es del proceso: el TwiML y el WebSocket los atiende el mismo servidor.
+const SECRETO_STREAM = randomBytes(32);
+const VIDA_PASE_MS = 5 * 60 * 1000;
+const firmaPase = (from, cuenta, vence) =>
+  createHmac('sha256', SECRETO_STREAM).update(`${from}|${cuenta}|${vence}`).digest('hex');
+export function emitirPase(from, cuenta, ahora = Date.now()) {
+  const vence = ahora + VIDA_PASE_MS;
+  return `${vence}.${firmaPase(from, cuenta, vence)}`;
+}
+export function paseValido(pase, from, cuenta, ahora = Date.now()) {
+  const [vence, firma] = String(pase || '').split('.');
+  if (!firma || !(Number(vence) > ahora)) return false;
+  const esperada = Buffer.from(firmaPase(from, cuenta, vence));
+  const recibida = Buffer.from(firma);
+  return esperada.length === recibida.length && timingSafeEqual(esperada, recibida);
+}
 
 const MAX_REINTENTOS_DG = 6; // ~30 s de backoff antes de rendirse con el ASR
 
@@ -51,7 +73,7 @@ const motorVoz = () => (piperDisponible()
 // disponibilidad se evalúa con SU config y el stream lleva su cuentaId para
 // que el WebSocket atienda con su asistente.
 router.post('/webhook/voz-premium', limitar({ nombre: 'webhook-voz-premium', max: 120, ventanaSeg: 60 }), async (req, res) => {
-  const duenio = await cuentaPorNumeroVoz(req.body?.To, await listarCuentaIds().catch(() => [])).catch(() => null);
+  const duenio = await duenioDelNumero(req.body?.To).catch(() => null);
 
   // Misma verificación que la vía rápida: el "To" dice de quién es la llamada,
   // la firma prueba que la mandó Twilio y no cualquiera con ese número.
@@ -77,7 +99,8 @@ router.post('/webhook/voz-premium', limitar({ nombre: 'webhook-voz-premium', max
     res.type('text/xml').send(
       `<?xml version="1.0" encoding="UTF-8"?><Response><Connect>` +
         `<Stream url="wss://${host}/voz-stream"><Parameter name="from" value="${from}"/>` +
-        `<Parameter name="cuenta" value="${duenio?.cuentaId || ''}"/></Stream>` +
+        `<Parameter name="cuenta" value="${duenio?.cuentaId || ''}"/>` +
+        `<Parameter name="pase" value="${emitirPase(from, duenio?.cuentaId || '')}"/></Stream>` +
         `</Connect></Response>`
     );
   };
@@ -203,9 +226,13 @@ export function montarVozPremium(httpServer) {
 
       switch (msg.event) {
         case 'start': {
+          const { from = '', cuenta: cuentaId = '', pase } = msg.start?.customParameters || {};
+          if (!paseValido(pase, from, cuentaId)) {
+            console.warn('[voz-premium] Stream sin pase válido — conexión cerrada.');
+            return twilioWs.close(1008, 'No autorizado');
+          }
           streamSid = msg.start.streamSid;
-          llamante = msg.start.customParameters?.from || 'desconocido';
-          const cuentaId = msg.start.customParameters?.cuenta;
+          llamante = from || 'desconocido';
           if (cuentaId) {
             const overrides = await obtenerOverrides(cuentaId).catch(() => ({}));
             ctxCuenta = { cuentaId, overrides };

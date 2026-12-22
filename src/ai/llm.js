@@ -94,6 +94,7 @@ async function chatOpenAI(key, { system, tools, mensajes }, proveedor = 'openai'
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ model: modelo, messages: mensajesOpenAI(system, mensajes), tools: toolsOpenAI(tools), tool_choice: 'auto', max_tokens: 4096 }),
+    redirect: 'error',
     signal: AbortSignal.timeout(60000),
   });
   if (!r.ok) throw new LLMError(`${NOMBRE_PROVEEDOR[proveedor] || proveedor} ${r.status}: ${(await r.text()).slice(0, 300)}`);

@@ -21,14 +21,14 @@ export const CLAVES_CUENTA = [
   'agenciaNombre', 'agenciaTelefono', 'logoUrl',
   'horarioInicio', 'horarioFin', 'almuerzoInicio', 'almuerzoFin', 'diasLibres',
   'profesionales',
-  'whatsappToken', 'whatsappPhoneId', 'whatsappVerifyToken',
+  'whatsappToken', 'whatsappPhoneId', 'whatsappVerifyToken', 'whatsappAppSecret',
   'twilioAccountSid', 'twilioAuthToken', 'twilioNumero',
   'deepgramApiKey', 'elevenlabsApiKey', 'elevenlabsVoiceId',
   'crmWebhookUrl'
 ];
 const SECRETAS = new Set([
   'anthropicApiKey', 'openaiApiKey', 'geminiApiKey', 'grokApiKey', 'copilotApiKey',
-  'compatibleApiKey', 'whatsappToken', 'whatsappVerifyToken',
+  'compatibleApiKey', 'whatsappToken', 'whatsappVerifyToken', 'whatsappAppSecret',
   'twilioAuthToken', 'deepgramApiKey', 'elevenlabsApiKey'
 ]);
 
@@ -103,6 +103,29 @@ export async function cuentaPorNumeroVoz(numero, listaCuentaIds) {
   for (const id of listaCuentaIds) {
     const cfg = await obtenerOverrides(id);
     if (cfg.twilioNumero && soloDigitos(cfg.twilioNumero) === buscado) return { cuentaId: id, overrides: cfg };
+  }
+  return null;
+}
+
+/**
+ * ¿Los números de canal que esta cuenta quiere guardar ya son de otro?
+ *
+ * El ruteo de los webhooks entrega cada mensaje y cada llamada a la primera
+ * cuenta que declara ese número. Sin este control, cualquiera cargaba el
+ * Phone Number ID o el teléfono de otro profesional y se quedaba con las
+ * conversaciones de SUS clientes. `globales` son los de la instancia.
+ * Devuelve el texto del choque, o null si están libres.
+ */
+export async function canalTomado(cuentaId, patch = {}, listaCuentaIds = [], globales = {}) {
+  const phoneId = String(patch.whatsappPhoneId ?? '').trim();
+  const numero = soloDigitos(patch.twilioNumero);
+  if (!phoneId && !numero) return null;
+  const otros = listaCuentaIds.filter((id) => id !== cuentaId);
+  if (phoneId && (phoneId === String(globales.whatsappPhoneId || '') || await cuentaPorPhoneId(phoneId, otros))) {
+    return 'Ese Phone Number ID de WhatsApp ya está en uso en otra cuenta.';
+  }
+  if (numero && (numero === soloDigitos(globales.twilioNumero) || await cuentaPorNumeroVoz(numero, otros))) {
+    return 'Ese número de teléfono ya está en uso en otra cuenta.';
   }
   return null;
 }

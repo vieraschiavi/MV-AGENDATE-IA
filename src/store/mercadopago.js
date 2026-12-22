@@ -121,12 +121,26 @@ export function tierDePlanRecurrente(preapprovalPlanId) {
   return undefined;
 }
 
+/**
+ * Tier de una suscripción ya consultada, o undefined si no es de este producto.
+ *
+ * Además del id del plan se mira el título, que ponemos nosotros al crearlo y el
+ * comprador no puede cambiar: en un servidor sin disco propio (Vercel) el id
+ * guardado se pierde con cada arranque, y sin este respaldo un pago legítimo
+ * quedaría sin reconocer.
+ */
+export function tierDeSuscripcion(pre) {
+  const porTitulo = String(pre?.reason || '').match(/^MV Agendate IA — (\w+)$/)?.[1];
+  const candidato = tierDePlanRecurrente(pre?.preapproval_plan_id) || porTitulo || pre?.external_reference;
+  return Object.hasOwn(CLAVE_PLAN_CFG, candidato ?? '') ? candidato : undefined;
+}
+
 /** Consulta una suscripción (preapproval) por su id. */
 export async function consultarPreapproval(id) {
   const token = cfg('mercadopagoToken');
   if (!token) return null;
   try {
-    const r = await fetch(`${API}/preapproval/${id}`, { headers: { Authorization: `Bearer ${token}` } });
+    const r = await fetch(`${API}/preapproval/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token}` } });
     if (!r.ok) return null;
     return await r.json();
   } catch { return null; }
@@ -137,7 +151,7 @@ export async function consultarPagoRecurrente(id) {
   const token = cfg('mercadopagoToken');
   if (!token) return null;
   try {
-    const r = await fetch(`${API}/authorized_payments/${id}`, { headers: { Authorization: `Bearer ${token}` } });
+    const r = await fetch(`${API}/authorized_payments/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token}` } });
     if (!r.ok) return null;
     return await r.json();
   } catch { return null; }
@@ -266,7 +280,7 @@ export async function consultarPago(paymentId) {
   const token = cfg('mercadopagoToken');
   if (!token) return null;
   try {
-    const r = await fetch(`${API}/v1/payments/${paymentId}`, {
+    const r = await fetch(`${API}/v1/payments/${encodeURIComponent(paymentId)}`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(20000)
     });

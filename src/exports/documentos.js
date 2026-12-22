@@ -64,17 +64,27 @@ ${cot.total != null ? `<h2>${esc(T.presupuesto)}</h2><table>
 </body></html>`;
 }
 
+// Nombre, dirección y notas los escribe un desconocido por el chat: un texto que
+// arranca como fórmula lo EJECUTA la planilla al abrirla (=HYPERLINK, =WEBSERVICE,
+// DDE). Con un apóstrofo adelante queda como texto. Un teléfono (+598…) no es una
+// fórmula peligrosa y se deja como está.
+function textoPlanilla(v) {
+  if (v == null) return '';
+  if (typeof v === 'boolean') return v ? 'sí' : 'no';
+  if (typeof v === 'number') return String(v);
+  const s = String(v);
+  return /^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d\s().-]+$/.test(s) ? `'${s}` : s;
+}
 function csvDe(cols, filas) {
   const cel = (v) => {
-    if (v == null) return '';
-    const s = String(typeof v === 'boolean' ? (v ? 'sí' : 'no') : v);
-    return /[",;\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    const s = textoPlanilla(v);
+    return /[",;\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
   return '﻿' + cols.join(',') + '\n' + filas.map((f) => cols.map((c) => cel(f[c])).join(',')).join('\n');
 }
 function excelHTMLDe(cols, filas) {
   const th = cols.map((c) => `<th>${esc(c)}</th>`).join('');
-  const rows = filas.map((f) => '<tr>' + cols.map((c) => `<td>${esc(f[c] == null ? '' : (typeof f[c] === 'boolean' ? (f[c] ? 'sí' : 'no') : f[c]))}</td>`).join('') + '</tr>').join('');
+  const rows = filas.map((f) => '<tr>' + cols.map((c) => `<td>${esc(textoPlanilla(f[c]))}</td>`).join('') + '</tr>').join('');
   return `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:x='urn:schemas-microsoft-com:office:excel'><head><meta charset="utf-8"></head>` +
     `<body><table border="1"><thead><tr>${th}</tr></thead><tbody>${rows}</tbody></table></body></html>`;
 }
