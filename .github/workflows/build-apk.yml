@@ -48,6 +48,9 @@ jobs:
           java-version: 17
 
       - uses: android-actions/setup-android@v3
+        with:
+          # Por defecto pide también `tools`, que Google sacó del repositorio del SDK.
+          packages: platform-tools
 
       - name: Instalar platform y build-tools
         run: sdkmanager --install "platforms;android-34" "build-tools;34.0.0"
