@@ -1,7 +1,7 @@
 // © 2026 Martín Viera. Todos los derechos reservados.
 
 import React, { useEffect, useState, useCallback } from 'react';
-import { getJSON, dinero } from '../api.js';
+import { getJSON, dinero, abrirConCredencial } from '../api.js';
 import { t } from '../i18n.js';
 
 const COL = ['#1f7ae0', '#2ea043', '#e0b25c', '#8e44ad', '#e67e22', '#16a085', '#c0392b'];
@@ -148,9 +148,9 @@ export default function Dashboards() {
           <div><label>{t('Estado')}</label><select {...sel('estado')}><option value="">{t('Todos')}</option>{(opciones?.estados || []).map((e) => <option key={e}>{e}</option>)}</select></div>
           {multi && <div><label>{t('Profesional')}</label><select {...sel('profesionalId')}><option value="">{t('Todos')}</option>{opciones.profesionales.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}</select></div>}
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <a className="btn sec" href={'/api/agenda.csv' + (q ? '?' + q : '')}>⬇️ {t('Agenda CSV')}</a>
-            <a className="btn sec" href={'/api/agenda.xls' + (q ? '?' + q : '')}>⬇️ {t('Agenda Excel')}</a>
-            <a className="btn sec" href="/api/clientes.xls">⬇️ {t('Clientes Excel')}</a>
+            <a className="btn sec" href={'/api/agenda.csv' + (q ? '?' + q : '')} onClick={(e) => abrirConCredencial(e, '/api/agenda.csv' + (q ? '?' + q : ''))}>⬇️ {t('Agenda CSV')}</a>
+            <a className="btn sec" href={'/api/agenda.xls' + (q ? '?' + q : '')} onClick={(e) => abrirConCredencial(e, '/api/agenda.xls' + (q ? '?' + q : ''))}>⬇️ {t('Agenda Excel')}</a>
+            <a className="btn sec" href="/api/clientes.xls" onClick={(e) => abrirConCredencial(e, '/api/clientes.xls')}>⬇️ {t('Clientes Excel')}</a>
           </div>
         </div>
 

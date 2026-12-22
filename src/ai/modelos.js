@@ -13,6 +13,7 @@
 // botón "Actualizar" le pregunta a la API del proveedor, con la clave del
 // propio profesional, qué modelos tiene HOY disponibles esa cuenta.
 import { get as cfg } from '../store/config.js';
+import { overridesActivos } from '../store/contextoCuenta.js';
 
 /**
  * Un proveedor por entrada:
@@ -95,8 +96,25 @@ export function datosProveedor(id) { return PROVEEDORES[id] || null; }
 export function baseUrlDe(id) {
   const p = PROVEEDORES[id];
   if (!p) return '';
-  if (p.claveBaseUrl) return String(cfg(p.claveBaseUrl) || '').trim().replace(/\/+$/, '');
+  if (p.claveBaseUrl) {
+    const url = String(cfg(p.claveBaseUrl) || '').trim().replace(/\/+$/, '');
+    // En el SaaS la URL la escribe la cuenta y la pide NUESTRO servidor: sin este
+    // filtro servía para leer servicios internos. En la copia propia del
+    // profesional se permite todo: ahí Ollama en localhost es un uso legítimo.
+    if (overridesActivos()?.[p.claveBaseUrl] && !esUrlPublica(url)) return '';
+    return url;
+  }
   return p.baseUrl || '';
+}
+
+/** true si es https hacia un nombre de dominio público (ni IP, ni red interna). */
+export function esUrlPublica(url) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (u.protocol !== 'https:' || u.username || u.password) return false;
+  if (host.startsWith('[') || /^[\d.]+$/.test(host) || !host.includes('.')) return false;
+  return !/\.(localhost|local|internal|lan|home|intranet)$/.test(host);
 }
 
 /**
@@ -118,7 +136,8 @@ export function modeloDe(id) {
 const TIMEOUT = 15000;
 
 async function traer(url, headers) {
-  const r = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT) });
+  // Sin seguir redirecciones: una URL pública podría mandar a una interna.
+  const r = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT) });
   const texto = await r.text();
   if (!r.ok) {
     let detalle = texto.slice(0, 200);

@@ -219,8 +219,22 @@ function cargar() {
  * Los overrides no aplican a las claves del vendedor (admin, pagos, licencia).
  */
 const NUNCA_OVERRIDE = new Set(['adminKey', 'mercadopagoToken', 'jwtSecret', 'licenciaLocal', 'demoLimite', 'demoMaxUsos', 'demoPublica', 'emailDemos', 'emailAlertaCompra', 'sitioUrl', 'preapprovalPlanFull', 'preapprovalPlanSaas', 'resendApiKey', 'emailFrom', 'descargaExeUrl']);
+// Credenciales de los CANALES (y la voz): son de quien las paga. Una cuenta SaaS
+// que no cargó las suyas no hereda las de la instancia: con la herencia, una
+// cuenta de prueba —registro gratis, sin verificar el email— compraba números,
+// hacía llamadas y mandaba WhatsApp con el saldo del dueño del servidor.
+const SIN_HERENCIA = new Set([
+  'whatsappToken', 'whatsappPhoneId', 'whatsappVerifyToken', 'whatsappAppSecret',
+  'twilioAccountSid', 'twilioAuthToken', 'twilioNumero',
+  'deepgramApiKey', 'elevenlabsApiKey', 'elevenlabsVoiceId'
+]);
 export function get(clave) {
   const ov = overridesActivos();
+  if (ov && SIN_HERENCIA.has(clave)) return ov[clave] || '';
+  // La clave del proveedor "compatible" viaja a la URL que dice la config: si la
+  // cuenta puso SU URL, va con SU clave. Si no, bastaba apuntar la URL a un
+  // servidor propio para recibir la clave global en el header Authorization.
+  if (ov && clave === 'compatibleApiKey' && ov.compatibleBaseUrl) return ov[clave] || '';
   if (ov && !NUNCA_OVERRIDE.has(clave) && ov[clave] !== undefined && ov[clave] !== '') return ov[clave];
   // Demo pública multiidioma: el visitante eligió un país → forzamos solo el
   // 'pais' (idioma/moneda) para esa request, sin cuenta SaaS de por medio.

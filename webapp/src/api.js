@@ -39,6 +39,41 @@ export async function fetchAdmin(url, opts = {}) {
   return fetch(url, opts);
 }
 
-export const getJSON = (url) => fetch(url, { headers: conAuth() }).then((r) => r.json());
+// Un error del servidor se lanza, no se devuelve como si fueran datos: la
+// pantalla se queda con lo que tenía en vez de romperse con un { error }.
+export const getJSON = (url) => fetchAdmin(url).then((r) => {
+  if (!r.ok) throw new Error(`${r.status} en ${url}`);
+  return r.json();
+});
+
+/**
+ * Click en un link del workspace que apunta a la API (planillas, ficha).
+ * Un link común no puede llevar la clave ni el token: el servidor lo tomaba como
+ * anónimo y a una cuenta online le bajaba la planilla de OTRA agenda. Con
+ * credencial se pide por fetch; sin ella (copia local) sigue el link de siempre.
+ */
+export async function abrirConCredencial(e, url) {
+  if (!tokenSesion() && !claveAdmin()) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const a = document.createElement('a');
+  const r = await fetchAdmin(url);
+  if (!r.ok) return;
+  a.href = URL.createObjectURL(await r.blob());
+  a.download = url.split('?')[0].split('/').pop();
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+/** Abre la ficha imprimible de una cita en otra pestaña, con la credencial. */
+export async function abrirFicha(id, idi) {
+  const url = `/api/citas/${id}/ficha?idi=${idi}`;
+  if (!tokenSesion() && !claveAdmin()) { window.open(url, '_blank'); return; }
+  const w = window.open('', '_blank'); // antes del await: si no, el navegador lo bloquea
+  const r = await fetchAdmin(url);
+  if (!w) return;
+  w.document.write(await r.text());
+  w.document.close();
+}
 
 export const dinero = (n) => (n != null ? '$ ' + Number(n).toLocaleString('es-UY') : '—');

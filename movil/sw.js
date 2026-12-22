@@ -1,7 +1,7 @@
 // © 2026 Martín Viera. Todos los derechos reservados.
 
 // Service worker: cachea el shell de la app para carga instantánea y uso offline básico.
-const CACHE = 'mv-agendate-v1';
+const CACHE = 'mv-agendate-v2';
 const SHELL = ['./index.html', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (e) => {

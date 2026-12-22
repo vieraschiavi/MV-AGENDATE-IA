@@ -22,7 +22,7 @@ import { listarPaises } from './data/paises.js';
 import { geocodificar, geocodificarInverso } from './ai/geocoding.js';
 import { proponerHorarios } from './store/agenda.js';
 import { revisarYAvisarAgendaDelDia } from './channels/aviso-retraso.js';
-import { getConfigPublico, setConfig, get as cfg, listarProfesionales, guardarProfesionales, normalizarProfesionales, profesionalesGuardados } from './store/config.js';
+import { getConfig, getConfigPublico, setConfig, get as cfg, listarProfesionales, guardarProfesionales, normalizarProfesionales, profesionalesGuardados } from './store/config.js';
 import { demoLimitada, consumirUso, usosRestantes, mensajeLimite } from './store/demo.js';
 import * as trabajos from './store/trabajos.js';
 import * as cuentas from './store/cuentas.js';
@@ -34,14 +34,14 @@ import * as emails from './store/emails.js';
 import * as resenas from './store/resenas.js';
 import { runConCuenta, runConDemoPais, runConDemoIdioma } from './store/contextoCuenta.js';
 import { kvGet, kvSet, redisDisponible } from './store/redis.js';
-import { obtenerOverrides, guardarOverrides, configPublicaCuenta } from './store/configCuentas.js';
+import { obtenerOverrides, guardarOverrides, configPublicaCuenta, canalTomado } from './store/configCuentas.js';
 import { fichaCitaHTML, agendaCSV, agendaExcelHTML, clientesCSV, clientesExcelHTML } from './exports/documentos.js';
 import { resumenUso, catalogoConEstado } from './store/uso.js';
 import * as lic from './store/licencias.js';
 import {
   crearPreferencia, crearPreferenciaCreditos, consultarPago,
   mercadopagoActivo, modoMercadopago, planRecurrente, consultarPreapproval, consultarPagoRecurrente,
-  tierDePlanRecurrente
+  tierDeSuscripcion
 } from './store/mercadopago.js';
 import * as suscripciones from './store/suscripciones.js';
 import { generarLinkDeCobro } from './store/cobro-trabajo.js';
@@ -124,8 +124,36 @@ for (const metodo of ['get', 'post', 'put', 'patch', 'delete', 'all', 'use']) {
   };
 }
 
-// CORS abierto para la app Android (APK) y el widget embebido en sitios de terceros
+// ¿Este servidor atiende SIN pedir clave? Es el programa instalado y el arranque
+// local sin configurar (los mismos dos casos que deja pasar soloAdmin).
+const atiendeSinClave = () => !!process.env.MV_ESCRITORIO
+  || !(cfg('adminKey') || process.env.VERCEL || process.env.NODE_ENV === 'production');
+
+// Quién puede llamar a la API desde OTRO origen cuando no hay clave de por medio:
+// la app del teléfono (Capacitor corre en localhost). El origen "null" lo tiene el
+// APK que abre un archivo, pero también cualquier página con un iframe sandbox:
+// ese entra sólo con la clave de administración.
+function origenPermitido(req) {
+  const origen = req.headers.origin;
+  if (!origen) return true; // navegación, webhooks, curl: no es un fetch ajeno
+  if (origen === 'null') {
+    return req.method === 'OPTIONS' || (!!cfg('adminKey') && igualSeguro(req.headers['x-admin-key'], cfg('adminKey')));
+  }
+  try {
+    const u = new URL(origen);
+    return u.host === req.headers.host || (u.hostname === 'localhost' && !u.port);
+  } catch { return false; }
+}
+
+// CORS abierto para la app Android (APK) y el widget embebido en sitios de terceros.
+// Con una excepción: el programa instalado no pide clave porque lo usa una sola
+// persona en su PC, pero su navegador también abre páginas ajenas. Con '*' para
+// todo, cualquier sitio que visitara podía leer http://localhost:3000/api/clientes
+// y reescribirle la configuración. El widget sólo usa /api/chat, que sigue abierto.
 app.use((req, res, next) => {
+  if (req.path.startsWith('/api/') && req.path !== '/api/chat' && atiendeSinClave() && !origenPermitido(req)) {
+    return res.status(403).json({ error: 'Origen no permitido.' });
+  }
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Admin-Key, Authorization');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -225,7 +253,10 @@ app.post('/api/chat', limitar({ nombre: 'chat', max: 20, ventanaSeg: 60,
   if (mensaje.length > 2000) {
     return res.status(400).json({ error: 'El mensaje es demasiado largo (máximo 2000 caracteres). Resumilo y probá de nuevo.' });
   }
-  const sid = sessionId || `web:${randomUUID()}`;
+  // El id lo manda el navegador: siempre bajo "web:". Las charlas de WhatsApp y
+  // teléfono viven en el mismo mapa con el número como id (wa:598…): sin el
+  // prefijo, mandar ese id metía a un visitante en la conversación de otro cliente.
+  const sid = sessionId ? `web:${String(sessionId).replace(/^web:/, '').slice(0, 100)}` : `web:${randomUUID()}`;
   // El cupo de la demo pública no aplica a una cuenta SaaS autenticada
   // probando SU propio asistente.
   if (req.cuentaId === 'default' && demoLimitada() && !enModoDemo()) {
@@ -346,7 +377,8 @@ app.delete('/api/oficios/:clave', adminOCuenta, async (req, res) => {
 });
 
 // --- IA: investigación de precios de mercado del país (admin o cuenta SaaS) ---
-app.post('/api/precios/sugerir', adminOCuenta, async (req, res) => {
+app.post('/api/precios/sugerir', adminOCuenta, limitar({ nombre: 'precios', max: 10, ventanaSeg: 3600,
+  mensaje: 'Muchas consultas de precios seguidas.' }), async (req, res) => {
   const r = await sugerirPrecios(String(req.body?.oficio || ''));
   res.status(r.ok ? 200 : 400).json(r);
 });
@@ -614,6 +646,14 @@ async function adminOCuenta(req, res, next) {
   return next();
 }
 
+// Lectura del workspace. Una cuenta SaaS lee lo suyo siempre (también suspendida:
+// son sus datos). La cuenta 'default' de un servidor publicado pide la clave
+// admin, igual que la escritura: agenda, clientes y planillas tienen nombre,
+// teléfono y dirección de personas, y quedaban abiertas a cualquiera con la URL.
+function lecturaPropia(req, res, next) {
+  return req.cuentaId === 'default' ? soloAdmin(req, res, next) : next();
+}
+
 // ==================== Panel del VENDEDOR: cuentas SaaS registradas ====================
 // Solo con la clave admin global de la instancia (nunca con token de cuenta):
 // lista todas las cuentas con sus métricas de uso y permite activar/suspender
@@ -678,6 +718,8 @@ app.get('/api/config', adminOCuenta, async (req, res) => {
 app.post('/api/config', adminOCuenta, async (req, res) => {
   try {
     if (req.cuentaId !== 'default') {
+      const choque = await canalTomado(req.cuentaId, req.body ?? {}, await cuentas.listarCuentaIds(), getConfig());
+      if (choque) return res.status(409).json({ ok: false, error: choque });
       await guardarOverrides(req.cuentaId, req.body ?? {});
       return res.json({ ok: true, config: await configPublicaCuenta(req.cuentaId), demo: enModoDemo() });
     }
@@ -830,9 +872,21 @@ async function chequearRetrasosDeHoy() {
 const profesionalOpts = () => ({ agencia: cfg('agenciaNombre') || cfg('nombreProfesional') || 'MV Agendate IA', telefono: cfg('agenciaTelefono') || '', logo: cfg('logoUrl') || '/logo-mv.svg' });
 
 // Citas
-app.get('/api/citas', async (req, res) => res.json(await trabajos.listarCitas(req.query ?? {}, req.cuentaId)));
-app.get('/api/citas/dia/:fecha', async (req, res) => res.json(await trabajos.citasDelDia(req.params.fecha, req.cuentaId)));
-app.get('/api/citas/:id', async (req, res) => { const c = await trabajos.obtenerCita(req.params.id, req.cuentaId); res.status(c ? 200 : 404).json(c || { error: 'No encontrada' }); });
+app.get('/api/citas', lecturaPropia, async (req, res) => res.json(await trabajos.listarCitas(req.query ?? {}, req.cuentaId)));
+app.get('/api/citas/dia/:fecha', lecturaPropia, async (req, res) => res.json(await trabajos.citasDelDia(req.params.fecha, req.cuentaId)));
+// La página de "pago recibido" (public/pago-trabajo.html) la abre el CLIENTE del
+// profesional, sin clave, y los ids son correlativos: sin credencial se devuelve
+// sólo lo que esa página muestra, nunca nombre, teléfono ni dirección.
+const datosDePago = (c) => ({
+  id: c.id, trabajo: c.trabajo, trabajoNombre: c.trabajoNombre, fecha: c.fecha, inicio: c.inicio,
+  cobro: c.cobro && { estado: c.cobro.estado, monto: c.cobro.monto, montoPagado: c.cobro.montoPagado, moneda: c.cobro.moneda }
+});
+app.get('/api/citas/:id', async (req, res) => {
+  const c = await trabajos.obtenerCita(req.params.id, req.cuentaId);
+  if (!c) return res.status(404).json({ error: 'No encontrada' });
+  const acceso = req.cuentaId !== 'default' || atiendeSinClave() || igualSeguro(req.headers['x-admin-key'], cfg('adminKey') || randomUUID());
+  res.json(acceso ? c : datosDePago(c));
+});
 
 // Link de pago del TRABAJO para mandarle al cliente (MercadoPago).
 //
@@ -885,7 +939,7 @@ app.post('/api/citas', adminOCuenta, async (req, res) => {
 });
 app.post('/api/citas/:id/estado', adminOCuenta, async (req, res) => { const r = await trabajos.cambiarEstadoCita(req.params.id, req.body?.estado, req.cuentaId); res.status(r.ok ? 200 : 400).json(r); });
 app.post('/api/citas/:id/receptor', adminOCuenta, async (req, res) => { const r = await trabajos.registrarReceptor(req.params.id, req.body?.nombreReceptor, req.cuentaId); res.status(r.ok ? 200 : 400).json(r); });
-app.get('/api/citas/:id/ficha', async (req, res) => {
+app.get('/api/citas/:id/ficha', lecturaPropia, async (req, res) => {
   const c = await trabajos.obtenerCita(req.params.id, req.cuentaId); if (!c) return res.status(404).send('No encontrada');
   const idi = ['es', 'pt', 'en'].includes(req.query.idi) ? req.query.idi : 'es';
   res.type('html').send(fichaCitaHTML(c, { ...profesionalOpts(), idi }));
@@ -914,10 +968,10 @@ app.post('/api/cotizaciones/:id/resolver', adminOCuenta, async (req, res) => {
 });
 
 // Clientes
-app.get('/api/clientes', async (req, res) => res.json(await trabajos.listarClientes(req.cuentaId)));
-app.get('/api/cliente/:id', async (req, res) => { const c = await trabajos.obtenerCliente(req.params.id, req.cuentaId); res.status(c ? 200 : 404).json(c || { error: 'No encontrado' }); });
+app.get('/api/clientes', lecturaPropia, async (req, res) => res.json(await trabajos.listarClientes(req.cuentaId)));
+app.get('/api/cliente/:id', lecturaPropia, async (req, res) => { const c = await trabajos.obtenerCliente(req.params.id, req.cuentaId); res.status(c ? 200 : 404).json(c || { error: 'No encontrado' }); });
 app.post('/api/cliente', adminOCuenta, async (req, res) => res.json({ ok: true, cliente: await trabajos.guardarCliente(req.body ?? {}, req.cuentaId) }));
-app.post('/api/cliente/:id/confirmar-direccion', limitar({ nombre: 'confirmar-direccion', max: 20, ventanaSeg: 60,
+app.post('/api/cliente/:id/confirmar-direccion', lecturaPropia, limitar({ nombre: 'confirmar-direccion', max: 20, ventanaSeg: 60,
   mensaje: 'Muchas confirmaciones seguidas.' }), async (req, res) => {
   const direccionInformada = req.body?.direccionInformada;
   let lat, lng;
@@ -932,10 +986,10 @@ app.post('/api/cliente/:id/profesional', adminOCuenta, async (req, res) => {
 });
 
 // Dashboard (con filtros: oficio, estado, año, mes, fecha)
-app.get('/api/dashboard', async (req, res) => res.json(await trabajos.resumenDashboard(req.query ?? {}, req.cuentaId)));
-app.get('/api/dashboard/serie', async (req, res) => res.json(await trabajos.serieMensual(req.query ?? {}, req.cuentaId)));
-app.get('/api/dashboard/serie-anual', async (req, res) => res.json(await trabajos.serieAnual(req.query ?? {}, req.cuentaId)));
-app.get('/api/dashboard/filtros', async (req, res) => res.json({ ...(await trabajos.opcionesFiltros(req.cuentaId)), profesionales: listarProfesionales() }));
+app.get('/api/dashboard', lecturaPropia, async (req, res) => res.json(await trabajos.resumenDashboard(req.query ?? {}, req.cuentaId)));
+app.get('/api/dashboard/serie', lecturaPropia, async (req, res) => res.json(await trabajos.serieMensual(req.query ?? {}, req.cuentaId)));
+app.get('/api/dashboard/serie-anual', lecturaPropia, async (req, res) => res.json(await trabajos.serieAnual(req.query ?? {}, req.cuentaId)));
+app.get('/api/dashboard/filtros', lecturaPropia, async (req, res) => res.json({ ...(await trabajos.opcionesFiltros(req.cuentaId)), profesionales: listarProfesionales() }));
 
 // Equipo de profesionales de la cuenta (estudios con varios trabajadores, ej. 3
 // electricistas): lectura pública (para poblar selectores en agenda/clientes/
@@ -952,14 +1006,14 @@ app.post('/api/profesionales', adminOCuenta, async (req, res) => {
 });
 
 // Exportación de la agenda y de la base de clientes (Excel/CSV), con los mismos filtros del dashboard.
-app.get('/api/agenda.csv', async (req, res) => res.type('text/csv').attachment('agenda.csv').send(agendaCSV(await trabajos.listarCitas(req.query ?? {}, req.cuentaId))));
-app.get('/api/agenda.xls', async (req, res) => {
+app.get('/api/agenda.csv', lecturaPropia, async (req, res) => res.type('text/csv').attachment('agenda.csv').send(agendaCSV(await trabajos.listarCitas(req.query ?? {}, req.cuentaId))));
+app.get('/api/agenda.xls', lecturaPropia, async (req, res) => {
   res.setHeader('Content-Type', 'application/vnd.ms-excel');
   res.setHeader('Content-Disposition', 'attachment; filename="agenda.xls"');
   res.send(agendaExcelHTML(await trabajos.listarCitas(req.query ?? {}, req.cuentaId)));
 });
-app.get('/api/clientes.csv', async (req, res) => res.type('text/csv').attachment('clientes.csv').send(clientesCSV(await trabajos.listarClientes(req.cuentaId))));
-app.get('/api/clientes.xls', async (req, res) => {
+app.get('/api/clientes.csv', lecturaPropia, async (req, res) => res.type('text/csv').attachment('clientes.csv').send(clientesCSV(await trabajos.listarClientes(req.cuentaId))));
+app.get('/api/clientes.xls', lecturaPropia, async (req, res) => {
   res.setHeader('Content-Type', 'application/vnd.ms-excel');
   res.setHeader('Content-Disposition', 'attachment; filename="clientes.xls"');
   res.send(clientesExcelHTML(await trabajos.listarClientes(req.cuentaId)));
@@ -1057,22 +1111,25 @@ app.post('/api/comprar', limitar({ nombre: 'comprar', max: 10, ventanaSeg: 300,
 
 async function procesarPreapproval(pre) {
   if (!pre?.id) return;
+  // El tier sale del plan recurrente que se pagó: el link de suscripción es uno
+  // por tier y MercadoPago no nos devuelve una referencia propia de este
+  // comprador. Si no es un plan de ESTE producto no se toca nada: la cuenta de
+  // MercadoPago es del vendedor y puede cobrar otras cosas con el mismo email.
+  const tier = tierDeSuscripcion(pre);
+  if (!tier) { console.warn('[mercadopago webhook] preapproval de un plan ajeno:', pre.id); return; }
   // Modo SaaS: si el pagador tiene una cuenta online con ese email, el estado
-  // de su suscripción activa/suspende la cuenta automáticamente.
-  if (pre.payer_email) {
+  // de su suscripción activa/suspende la cuenta automáticamente. "pending" es un
+  // checkout abierto sin pagar: ni activa ni suspende.
+  if (pre.payer_email && tier === 'saas' && pre.status !== 'pending') {
     const cuentaSaas = await cuentas.buscarCuentaPorEmail(pre.payer_email);
     if (cuentaSaas) {
       await cuentas.actualizarEstado(cuentaSaas.id, pre.status === 'authorized' ? 'activa' : 'suspendida', pre.id);
     }
   }
   let licencia = await suscripciones.buscarLicenciaPorPreapproval(pre.id);
-  if (!licencia) {
-    // El tier sale del plan recurrente que se pagó, NO de external_reference:
-    // el link de suscripción es uno por tier y MercadoPago no nos devuelve una
-    // referencia propia de este comprador. Sin esto, alguien que probó primero
-    // el checkout de un plan y después pagó el otro con el mismo email recibía
-    // la licencia del plan equivocado.
-    const tier = tierDePlanRecurrente(pre.preapproval_plan_id) || pre.external_reference || undefined;
+  // La licencia se emite recién con la suscripción AUTORIZADA: el aviso también
+  // llega con el checkout abierto (pending) o cancelado, y esos no pagaron.
+  if (!licencia && pre.status === 'authorized') {
     const pedido = await lic.buscarPedidoPendientePorEmail(pre.payer_email, tier);
     if (pedido) {
       const confirmado = await lic.confirmarPago(pedido.id);
